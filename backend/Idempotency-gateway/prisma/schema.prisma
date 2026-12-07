@@ -1,0 +1,51 @@
+// Database schema for the Idempotency Gateway (PostgreSQL).
+// After changing it: `npx prisma migrate dev --name <change>`.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum IdempotencyKeyStatus {
+  PROCESSING
+  COMPLETED
+
+  @@map("idempotency_key_status")
+}
+
+/// One row per Idempotency-Key. The primary key is what makes a key claimable
+/// only once, even by concurrent requests on several instances.
+model IdempotencyKey {
+  key                String               @id @db.VarChar(255)
+  /// SHA-256 (hex) of method + path + canonical JSON body.
+  fingerprint        String               @db.VarChar(64)
+  status             IdempotencyKeyStatus @default(PROCESSING)
+  responseStatusCode Int?                 @map("response_status_code")
+  /// json, not jsonb: keeps the body exactly as sent, key order included.
+  responseBody       Json?                @map("response_body") @db.Json
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt        DateTime?            @map("completed_at") @db.Timestamptz(3)
+  /// Set when the request completes; the key is forgotten after this time.
+  expiresAt          DateTime?            @map("expires_at") @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+/// A charged payment. Exactly one row per successful Idempotency-Key.
+model Payment {
+  /// "txn_" followed by a UUID.
+  id        String   @id @db.VarChar(40)
+  amount    Decimal  @db.Decimal(14, 2)
+  /// ISO 4217 code, e.g. GHS.
+  currency  String   @db.Char(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("payments")
+}
