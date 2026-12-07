@@ -1,31 +1,14 @@
-# DEG Project Challenges
+# Idempotency Gateway: the "Pay-Once" Protocol
 
-This repository contains the DEG training project challenges across multiple tracks:
+Solution to the AmaliTech DEG backend challenge **Idempotency-Gateway**: a payment API that charges every payment exactly once, however many times a client retries it.
 
-- Backend
-- Data Engineering
-- Fullstack
-- QA
-- DevOps
+The project, with its architecture diagrams, setup instructions, API documentation, design decisions and Developer's Choice, is in **[`backend/Idempotency-gateway`](backend/Idempotency-gateway/README.md)**.
 
-Each challenge is self-contained inside its folder and includes its own README with task details.
+## Quick start
 
-## Applicant Guide
-
-If you are applying, start by choosing the challenge folder that matches your track or assigned task. Then open the README inside that folder.
-
-The challenge-specific README files include:
-
-- Challenge description and requirements
-- Expected deliverables
-- Submission guidelines and deadlines (where applicable)
-- Any setup instructions or constraints
-
-## Where To Start
-
-1. Open the relevant track folder (for example, `backend/`, `data-engineering/`, or `fullstack/`).
-2. Enter the challenge project folder.
-3. Read that project's `README.md` completely before starting work.
-4. Follow the listed deliverables and submission instructions exactly.
-
-If instructions differ between this root README and a challenge README, treat the challenge README as the source of truth.
+```bash
+cd backend/Idempotency-gateway
+npm install
+cp .env.example .env   # set DATABASE_URL to a PostgreSQL database
+npm start              # Swagger UI at http://localhost:3000/docs
+```
