@@ -134,7 +134,8 @@ Defined in [`prisma/schema.prisma`](prisma/schema.prisma), created by the migrat
 **Requirements:** Node.js 22 or newer, npm 10 or newer, and a PostgreSQL database: local, or hosted such as Neon. Tested with PostgreSQL 17 and 18.
 
 ```bash
-cd backend
+git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.git
+cd AmaliTech-DEG-Project-based-challenges
 npm install                 # also generates the Prisma client
 cp .env.example .env        # then put your database in DATABASE_URL
 npm start                   # applies pending migrations, then starts the server
