@@ -93,7 +93,10 @@ class PaymentResponse(BaseModel):
 
 
 def _swagger_url() -> str:
-    """Build the Swagger UI address printed at startup from --host and --port."""
+    """Build the Swagger UI address printed at startup from PUBLIC_URL, or --host and --port."""
+    public_url = os.getenv("PUBLIC_URL")
+    if public_url:
+        return public_url.rstrip("/") + app.docs_url
     options = {"--host": os.getenv("UVICORN_HOST", "127.0.0.1"),
                "--port": os.getenv("UVICORN_PORT", "8000")}
     args = sys.argv[1:]
