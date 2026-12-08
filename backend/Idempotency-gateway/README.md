@@ -90,7 +90,35 @@ One table, `idempotency_records`, created automatically when the server starts:
 
 ## 2. Setup
 
-**Requirements:** Git and **Python 3.10 or 3.11**. The pinned PostgreSQL driver (`psycopg2-binary==2.9.6`) has no builds for newer Python versions. No database setup is needed: the server uses a local SQLite file by default.
+### Quick start
+
+Run either command from the `backend/Idempotency-gateway` folder, then open **http://localhost:8000/docs**.
+
+**With Docker Compose** (API + PostgreSQL; only Docker is needed, see [Docker Compose](#docker-compose-api--postgresql)):
+
+```bash
+docker compose up --build
+```
+
+**With Python** (bash on Windows, such as Git Bash; once the virtual environment is set up as shown below):
+
+```bash
+source .venv/Scripts/activate
+python main.py
+```
+
+**Requirements for running with Python:** Git and **Python 3.10 or 3.11**. The pinned PostgreSQL driver (`psycopg2-binary==2.9.6`) has no builds for newer Python versions. No database setup is needed: the server uses a local SQLite file by default.
+
+### Windows (Git Bash)
+
+```bash
+git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.git
+cd AmaliTech-DEG-Project-based-challenges/backend/Idempotency-gateway
+py -3.11 -m venv .venv
+source .venv/Scripts/activate
+pip install -r requirements.txt
+python main.py
+```
 
 ### Windows (PowerShell)
 
@@ -112,7 +140,7 @@ python3.11 -m venv .venv
 .venv/bin/python main.py
 ```
 
-`python main.py` starts Uvicorn on port 8000 with auto-reload. Shorter still: activate the virtual environment once per terminal (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` on Linux / macOS), then start the server with:
+`python main.py` starts Uvicorn on port 8000 with auto-reload. Shorter still: activate the virtual environment once per terminal (`.venv\Scripts\activate` in PowerShell, `source .venv/Scripts/activate` in Git Bash on Windows, `source .venv/bin/activate` on Linux / macOS), then start the server with:
 
 ```
 python main.py
@@ -152,13 +180,41 @@ export DATABASE_URL="postgresql://user:password@localhost:5432/idempotency_db"
 
 The table is created automatically at startup.
 
-### Docker
+### Docker Compose (API + PostgreSQL)
+
+One command starts the API and its own PostgreSQL database. It needs Docker Desktop (Windows, macOS) or Docker Engine with the Compose plugin (Linux).
+
+From the root of the repository:
 
 ```bash
-docker build -t idempotency-gateway .
-docker run -p 8000:8000 idempotency-gateway
-# with PostgreSQL: add  -e DATABASE_URL="postgresql://user:password@host:5432/idempotency_db"
+cd backend/Idempotency-gateway
+docker compose up --build
 ```
+
+The console shows the logs of both containers. When the API is ready, it prints where to open the documentation:
+
+```
+api-1  | INFO:     Server documentation (Swagger UI) is running on http://localhost:8000/docs
+api-1  | INFO:     Application startup complete.
+api-1  | INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+Open **http://localhost:8000/docs**. (`0.0.0.0` is the address inside the container; from your machine, use `localhost`.) To run in the background instead, add `-d`, then follow the API's logs with `docker compose logs -f api`.
+
+| Service | What it runs |
+| --- | --- |
+| `db` | PostgreSQL 17. Data is kept in the `pgdata` volume, so payments and keys survive restarts. A health check reports when it accepts connections. |
+| `api` | The gateway, built from the `Dockerfile` and run as a non-root user. It starts only once the database is healthy, has its own health check, and restarts automatically if it stops. |
+
+Settings can be overridden in the shell or in a `.env` file next to `docker-compose.yml`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `API_PORT` | `8000` | Port on your machine for the API |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `gateway` / `gateway` / `idempotency` | Database credentials and name. Change the password outside local development. |
+| `IDEMPOTENCY_TTL_DAYS`, `CLEANUP_INTERVAL_SECONDS` | `30`, `86400` | As in [Configuration](#configuration) |
+
+To stop: `docker compose down`. To also delete the database: `docker compose down -v`.
 
 ---
 
@@ -350,7 +406,8 @@ content-type: application/json
 backend/Idempotency-gateway/
 ├── main.py                       # the whole service: data model, hashing, endpoint, cleanup task
 ├── requirements.txt              # pinned Python dependencies
-├── Dockerfile                    # container image: Python 3.11, Uvicorn on port 8000
+├── Dockerfile                    # container image: Python 3.11, Uvicorn on port 8000, non-root user
+├── docker-compose.yml            # API + PostgreSQL: docker compose up --build
 ├── .dockerignore
 ├── .gitignore
 ├── .github/workflows/ci-cd.yml   # CI/CD workflow: tests, image build, deployment
