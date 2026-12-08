@@ -1,187 +1,352 @@
 # Idempotency Gateway — The "Pay-Once" Protocol
 
-This repository implements an Idempotency Gateway that prevents duplicate charges when client systems retry payment requests. The gateway enforces an `Idempotency-Key` contract: the first request with a key is processed and its response persisted; subsequent requests with the same key return the original response immediately.
+A payment API for **FinSafe Transactions Ltd.** that processes every payment **exactly once**, however many times a client retries it.
 
-Overview
---------
-I built this service to demonstrate a robust, production-minded approach to request idempotency for payment workflows. This README contains the architecture, API, setup, design decisions, and one production-focused enhancement I implemented.
+When a shop's server times out, it retries the payment request. Without protection, both requests are processed and the customer is charged twice. This gateway enforces the `Idempotency-Key` contract: the first request with a key is processed and its response saved; every later request with the same key gets the saved response back immediately, without being charged again. That includes a duplicate that arrives while the first request is still being processed.
 
-Key Goals
-- Process each logical payment exactly once for a given `Idempotency-Key`.
-- Return the same response and HTTP status for retries.
-- Reject reuse of an idempotency key with a different payload.
-- Handle concurrent (in-flight) identical requests without double processing.
+Built with **Python**, **FastAPI** (automatic Swagger docs and request validation) and **SQLAlchemy** (SQLite by default, PostgreSQL in production).
 
-Tech stack
-- Python 3.10+
-- FastAPI (example implementation)
-- PostgreSQL for durable idempotency records
+---
 
-Architecture
-------------
-Sequence and flow diagrams are embedded below (Mermaid). They describe the canonical flows: first request, cache hit, and in-flight waiting.
+## Contents
 
-Sequence diagram (Mermaid):
+1. [Architecture](#1-architecture)
+2. [Setup](#2-setup)
+3. [API documentation](#3-api-documentation)
+4. [Design decisions](#4-design-decisions)
+5. [Developer's Choice: key expiry and automatic cleanup](#5-developers-choice-idempotency-key-expiry-and-automatic-cleanup)
+6. [How the requirements are met](#6-how-the-requirements-are-met)
+7. [Project structure](#7-project-structure)
+
+---
+
+## 1. Architecture
+
+### Request flow
+
+Every `POST /process-payment` goes through this flow before any payment is processed:
+
+```mermaid
+flowchart TD
+    A["POST /process-payment"] --> B{"Idempotency-Key header and body valid?"}
+    B -- "No" --> R422["422 Unprocessable Entity"]
+    B -- "Yes" --> C["Hash the body: SHA-256 of canonical JSON"]
+    C --> D{"INSERT the key with status processing"}
+    D -- "Inserted, new key" --> E["Simulate the payment (2 seconds)"]
+    E --> F["Save the response and status code, status completed"]
+    F --> R201["201 Created, Charged 100 GHS"]
+    D -- "Key already exists" --> G{"Same body hash?"}
+    G -- "No" --> R409["409 Conflict, key used for a different body"]
+    G -- "Yes" --> H{"Status of the key?"}
+    H -- "completed" --> K["Replay the saved response with X-Cache-Hit true"]
+    H -- "processing" --> W["Re-read the key every 100 ms, up to 10 s"]
+    W -- "completed" --> K
+    W -- "still processing after 10 s" --> R500["500 Timeout waiting for the first request"]
+```
+
+### Two identical requests at the same time (the "in-flight" case)
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Gateway
-    participant DB as PostgreSQL
-    participant Processor as PaymentService
+    autonumber
+    participant A as Client A (first request)
+    participant B as Client B (duplicate)
+    participant G as Gateway (FastAPI)
+    participant DB as Database
 
-    Client->>Gateway: POST /process-payment (Idempotency-Key + payload)
-    Gateway->>DB: SELECT idempotency_key
-    alt Key not present
-        Gateway->>DB: INSERT record (status: processing)
-        Gateway->>Processor: simulate processing (2s)
-        Processor-->>Gateway: processing result
-        Gateway->>DB: UPDATE record (status: completed, store response)
-        Gateway-->>Client: 200/201 + response
-    else Key present and completed
-        DB-->>Gateway: stored response
-        Gateway-->>Client: cached response (X-Cache-Hit: true)
-    else Key present and processing
-        Gateway-->>DB: wait for completion (block)
-        DB-->>Gateway: completed response
-        Gateway-->>Client: cached response (X-Cache-Hit: true)
+    A->>G: POST /process-payment, key K, 100 GHS
+    G->>DB: INSERT key K with status processing
+    DB-->>G: inserted, so K belongs to request A
+    Note over G: simulating the payment (2 s)
+    B->>G: POST /process-payment, key K, 100 GHS
+    G->>DB: INSERT key K
+    DB-->>G: unique constraint violation, K exists
+    G->>DB: read K, same hash, still processing
+    loop every 100 ms until K is completed
+        G->>DB: re-read K
     end
+    G->>DB: UPDATE K to completed and save the response
+    G-->>A: 201 Created, Charged 100 GHS
+    DB-->>G: K is completed
+    G-->>B: same 201 and same body, X-Cache-Hit true
 ```
 
-Flowchart (high-level):
+### Data model
 
-```mermaid
-graph TD
-  A["Incoming POST /process-payment"]
-  B{"Has Idempotency-Key header?"}
-  C["Return 400 Bad Request"]
-  D{"Key exists in DB?"}
-  E["Compare payload hash"]
-  F["Return 409 or 422 - Key reused with different payload"]
-  G["If status = processing, wait"]
-  H["Return stored response (X-Cache-Hit: true)"]
-  I["Process payment (simulate 2s) and store response"]
-  A --> B
-  B -- "no" --> C
-  B -- "yes" --> D
-  D -- "no" --> I
-  D -- "yes" --> E
-  E -- "different" --> F
-  E -- "same & completed" --> H
-  E -- "same & processing" --> G
-  G --> H
-```
+One table, `idempotency_records`, created automatically when the server starts:
 
-Getting started
----------------
-Prerequisites
-- Python 3.10+
-- PostgreSQL 12+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | integer, primary key | |
+| `idempotency_key` | text, **unique**, not null | The client's `Idempotency-Key`. The unique constraint is what lets only one request claim a key. |
+| `payload_hash` | text, not null | SHA-256 of the canonical request body |
+| `status` | varchar(32), not null | `processing` or `completed` |
+| `response_body` | JSON | The response to replay |
+| `response_status` | integer | The status code to replay |
+| `created_at`, `updated_at` | timestamp with time zone | |
+| `expires_at` | timestamp with time zone | When the record may be deleted (see the Developer's Choice) |
 
-Environment (example):
-- `DATABASE_URL=postgresql://user:password@localhost:5432/idempotency_db`
-- `PORT=8000`
+---
 
-Platform-specific run
----------------------
-Linux / macOS (recommended):
+## 2. Setup
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-# run server
-.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-```
+**Requirements:** Git and **Python 3.10 or 3.11**. The pinned PostgreSQL driver (`psycopg2-binary==2.9.6`) has no builds for newer Python versions. No database setup is needed: the server uses a local SQLite file by default.
 
-Windows (PowerShell):
+### Windows (PowerShell)
 
 ```powershell
-python -m venv .venv
-. .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-# run server
-.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.git
+cd AmaliTech-DEG-Project-based-challenges\backend\Idempotency-gateway
+py -3.11 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m uvicorn main:app --reload
 ```
 
-Local API docs
---------------
-- Swagger UI (interactive): http://127.0.0.1:8000/docs
+### Linux / macOS
 
+```bash
+git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.git
+cd AmaliTech-DEG-Project-based-challenges/backend/Idempotency-gateway
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn main:app --reload
+```
 
+When the server is up, the console shows where the documentation is:
 
-API
+```
+INFO:     Server documentation (Swagger UI) is running on http://127.0.0.1:8000/docs
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+```
+
+Open **http://127.0.0.1:8000/docs** to try the API from the browser. To use another port, add `--port 8080` to the last command.
+
+### Configuration
+
+Settings are read from environment variables. Set them in the terminal **before** starting the server (a `.env` file is not read):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL` | `sqlite:///./dev.db` | Database connection. The SQLite file is created in the folder you start the server from. |
+| `IDEMPOTENCY_TTL_DAYS` | `30` | How long an idempotency record is kept |
+| `CLEANUP_INTERVAL_SECONDS` | `86400` (24 h) | How often expired records are deleted |
+
+To use PostgreSQL instead of SQLite:
+
+```powershell
+# Windows (PowerShell)
+$env:DATABASE_URL = "postgresql://user:password@localhost:5432/idempotency_db"
+```
+
+```bash
+# Linux / macOS
+export DATABASE_URL="postgresql://user:password@localhost:5432/idempotency_db"
+```
+
+The table is created automatically at startup.
+
+### Docker
+
+```bash
+docker build -t idempotency-gateway .
+docker run -p 8000:8000 idempotency-gateway
+# with PostgreSQL: add  -e DATABASE_URL="postgresql://user:password@host:5432/idempotency_db"
+```
+
 ---
-POST /process-payment
 
-Headers:
-- `Content-Type: application/json`
-- `Idempotency-Key: <unique-string>` (required)
+## 3. API documentation
 
-Body example:
-```json
-{ "amount": 100, "currency": "GHS", "metadata": { "order_id": "abc-123" } }
+### Endpoints
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `POST` | `/process-payment` | Process a payment once per `Idempotency-Key` |
+| `GET` | `/docs` | Swagger UI: interactive documentation |
+| `GET` | `/redoc` | ReDoc documentation |
+| `GET` | `/openapi.json` | OpenAPI schema |
+
+### `POST /process-payment`
+
+**Headers**
+
+| Header | Required | Notes |
+| --- | --- | --- |
+| `Content-Type: application/json` | yes | |
+| `Idempotency-Key` | yes | Any unique string, e.g. a UUID. Use a new key for each payment, and **the same key for every retry** of that payment. |
+
+**Body**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `amount` | integer | yes | e.g. `100` |
+| `currency` | string | no | Defaults to `"GHS"` |
+| `metadata` | object | no | e.g. `{"order_id": "abc-123"}` |
+
+All three fields are part of the request hash: the same key with any different value is rejected.
+
+**Responses**
+
+| Status | When | Body |
+| --- | --- | --- |
+| `201 Created` | First request with this key: the payment is processed (about 2 s) | `{"status": "Charged 100 GHS", "id": "<transaction id>"}` |
+| `201 Created` + `X-Cache-Hit: true` | Same key and same body: the saved response is replayed, nothing is processed again | Exactly the first response's body |
+| `409 Conflict` | Same key, different body | `{"detail": "Idempotency key already used for a different request body."}` |
+| `422 Unprocessable Entity` | Missing `Idempotency-Key` header, or an invalid body | FastAPI validation error |
+| `500 Internal Server Error` | A duplicate waited 10 s and the first request had still not finished, or an unexpected error | `{"detail": "..."}` |
+
+### Example requests
+
+The examples use `curl` (Linux, macOS, Git Bash). In PowerShell, use `curl.exe` and escape the inner quotes: `-d '{\"amount\": 100, \"currency\": \"GHS\"}'`.
+
+**1. First payment** (takes about 2 seconds)
+
+```bash
+curl -i -X POST http://127.0.0.1:8000/process-payment \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1001" \
+  -d '{"amount": 100, "currency": "GHS"}'
 ```
 
-Successful first request
-- 200 OK or 201 Created
-- Body: `{ "status": "Charged 100 GHS", "id": "<transaction-id>" }`
+```http
+HTTP/1.1 201 Created
+content-type: application/json
 
-Duplicate (same key + same payload)
-- Returns the same status and body as the first response
-- Response header: `X-Cache-Hit: true`
-
-Duplicate (same key + different payload)
-- 409 Conflict
-- `{ "error": "Idempotency key already used for a different request body." }`
-
-Errors
-- 400 Bad Request — missing `Idempotency-Key` or invalid JSON
-- 500 Internal Server Error — unexpected failures
-
-Behavioral notes
-----------------
-- I use a canonicalized JSON + SHA256 payload hash to detect payload equality.
-- First request: insert a record with `status=processing`, simulate processing (2s), then update to `completed` with stored response.
-- If a second request arrives while the first is `processing`, it waits for completion and then returns the stored response (no duplicate processing).
-
-Schema (simplified)
-```
-idempotency_records(
-  id SERIAL PRIMARY KEY,
-  idempotency_key TEXT UNIQUE NOT NULL,
-  payload_hash TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('processing','completed','failed')),
-  response_body JSONB,
-  response_status INT,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now(),
-  expires_at TIMESTAMPTZ NULL
-)
+{"status":"Charged 100 GHS","id":"84523c4e-dfb6-4697-b7a8-45b7a2b371ee"}
 ```
 
-Developer's choice (implemented)
---------------------------------
-Feature: Idempotency key TTL + automatic cleanup + payload hashing.
+**2. Retry with the same key and body** (instant, no second charge)
 
-Rationale: Idempotency records should expire to limit storage growth and privacy exposure. I store a `payload_hash` to ensure structural payload equality even if clients reorder JSON fields.
+Field order doesn't matter: `{"currency": "GHS", "amount": 100}` is the same payment. The response came back in 7 ms, with the same `id`:
 
-Implementation notes: when creating a record I set `expires_at = now() + TTL` (configurable). A periodic cleanup job (cron or background worker) removes expired records.
+```http
+HTTP/1.1 201 Created
+x-cache-hit: true
+content-type: application/json
 
-Security
---------
-- Do not store raw sensitive payment data in logs or responses.
-- Use HTTPS in production.
+{"status":"Charged 100 GHS","id":"84523c4e-dfb6-4697-b7a8-45b7a2b371ee"}
+```
 
-Design decisions (short)
-- PostgreSQL for durability and atomic constraints.
-- Payload equality via canonicalized JSON + SHA256.
-- Concurrency via atomic insert + status polling to avoid races.
+**3. Same key, different amount** (rejected)
 
-Pre-submission checklist
-- [ ] Repository public
-- [ ] Remove sensitive files (node_modules, .env with secrets, etc.)
-- [ ] Server starts with documented commands
+```bash
+curl -i -X POST http://127.0.0.1:8000/process-payment \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1001" \
+  -d '{"amount": 500, "currency": "GHS"}'
+```
 
+```http
+HTTP/1.1 409 Conflict
+content-type: application/json
 
-*End of README*
+{"detail":"Idempotency key already used for a different request body."}
+```
+
+**4. Two identical requests at the same time** (one payment, two identical answers)
+
+```bash
+for i in 1 2; do
+  curl -s -i -X POST http://127.0.0.1:8000/process-payment \
+    -H "Content-Type: application/json" \
+    -H "Idempotency-Key: order-1002" \
+    -d '{"amount": 50, "currency": "USD"}' &
+done; wait
+```
+
+Both return `201 Created` after about 2 seconds with the same body, `{"status":"Charged 50 USD","id":"9671f935-..."}`. The duplicate also carries `x-cache-hit: true`. The payment was processed once.
+
+**5. Missing `Idempotency-Key`**
+
+```bash
+curl -i -X POST http://127.0.0.1:8000/process-payment \
+  -H "Content-Type: application/json" \
+  -d '{"amount": 100, "currency": "GHS"}'
+```
+
+```http
+HTTP/1.1 422 Unprocessable Entity
+content-type: application/json
+
+{"detail":[{"loc":["header","Idempotency-Key"],"msg":"field required","type":"value_error.missing"}]}
+```
+
+---
+
+## 4. Design decisions
+
+**The database decides who gets a key.** A request claims its key by inserting a row with `status = processing`. The `idempotency_key` column is unique, so when two requests arrive together, exactly one insert succeeds. The other gets a unique-constraint error and reads the existing row instead. There is no check-then-insert gap, so there is no race condition, and no locks are needed.
+
+**"Same request" means the same body hash.** The body is converted to canonical JSON (keys sorted, no whitespace) and hashed with SHA-256. A retry that sends the same fields in a different order is recognised as the same payment. Any changed value (100 → 500) changes the hash, and the request is rejected. Only the hash is stored, not the request itself.
+
+**The response is saved with its status code.** A replay returns the stored status code and body unchanged: same `id`, same message. `X-Cache-Hit: true` marks every replayed response.
+
+**Duplicates wait instead of failing.** A duplicate that finds the key still `processing` re-reads the row every 100 ms and returns the first request's result as soon as it is saved. It never answers `409`, which is the bonus story. It gives up after 10 seconds, so a request whose first attempt never finishes can't hang forever.
+
+**`409 Conflict` for a reused key.** The brief allows `409` or `422`. FastAPI already uses `422` for invalid requests (such as a missing header), so `409` keeps "key reused for a different payment" distinct from "bad request".
+
+**`201 Created`.** A successful payment creates a transaction, identified by its `id`.
+
+**SQLite by default, PostgreSQL in production.** With no configuration, the server uses a local SQLite file and starts immediately, with no database to install. Setting `DATABASE_URL` switches to PostgreSQL. Records then survive restarts, and several server instances share one view of every key. SQLAlchemy makes the switch a single setting.
+
+**One file.** The service is small, so the model, hashing, endpoint and cleanup task live in `main.py`, which can be read top to bottom.
+
+**Known limitations and next steps**
+
+- The 2-second simulation uses `time.sleep`, which blocks the server process while it runs. With one process, other requests wait for it. Run several processes (`--workers 4`) or switch to `asyncio.sleep` with async database access.
+- If processing fails after the key is claimed, the record stays `processing`. Retries then wait 10 seconds and get `500` until the record expires. Deleting the record when processing fails would let the client retry at once.
+- An expired record is replayed until the cleanup task deletes it. The lookup could also check `expires_at`.
+
+---
+
+## 5. Developer's Choice: idempotency key expiry and automatic cleanup
+
+**What it does**
+
+- Every record gets an expiry date when it is created: `expires_at = now + IDEMPOTENCY_TTL_DAYS` (30 days by default).
+- A background task starts with the server and deletes expired records every `CLEANUP_INTERVAL_SECONDS` (once a day by default).
+- Both values can be changed with environment variables, without touching the code.
+
+**Why it matters for a payment company**
+
+- **Bounded storage.** Without expiry, every payment ever made leaves a row, with its full response, in the table forever. The table, its index and the backups grow with every transaction, and lookups slow down.
+- **Data minimisation.** Saved responses contain payment details. Financial regulators and privacy rules expect data to be kept only as long as it is needed.
+- **No loss of safety.** Retries happen within seconds or minutes of the original request, so a key never needs to live forever. A 30-day window covers every realistic retry with a wide margin.
+
+**The trade-off:** a request repeated after the window is treated as a new payment. Clients must create a new key for each payment and reuse it only for retries, which is the contract of the `Idempotency-Key` header anyway.
+
+**Where:** the `expires_at` column of `IdempotencyRecord`, `_cleanup_expired_task()`, and `on_startup()` in `main.py`.
+
+---
+
+## 6. How the requirements are met
+
+| Requirement | How |
+| --- | --- |
+| **Story 1:** `POST /process-payment` with an `Idempotency-Key` header and a JSON body | The endpoint requires the header and validates the body (`amount`, `currency`, `metadata`) |
+| **Story 1:** simulated processing, `200`/`201` | 2-second delay, then `201 Created` |
+| **Story 1:** response includes `"Charged 100 GHS"` | `{"status": "Charged 100 GHS", "id": "..."}` |
+| **Story 2:** same key and payload are not processed again | The key's row exists, so the saved response is returned without the 2-second processing |
+| **Story 2:** exact same body and status code | Both are stored with the key and returned unchanged |
+| **Story 2:** `X-Cache-Hit: true` | Set on every replayed response |
+| **Story 3:** same key, different body is rejected | `409 Conflict`, `"Idempotency key already used for a different request body."` |
+| **Bonus:** request B doesn't start a new process | Its insert fails on the unique key, so it never processes |
+| **Bonus:** request B doesn't return `409` | It waits for request A instead |
+| **Bonus:** request B waits for and returns A's result | It re-reads the key until it is completed, then replays A's response |
+| **Developer's Choice** | Key expiry and automatic cleanup ([section 5](#5-developers-choice-idempotency-key-expiry-and-automatic-cleanup)) |
+
+---
+
+## 7. Project structure
+
+```
+backend/Idempotency-gateway/
+├── main.py                       # the whole service: data model, hashing, endpoint, cleanup task
+├── requirements.txt              # pinned Python dependencies
+├── Dockerfile                    # container image: Python 3.11, Uvicorn on port 8000
+├── .dockerignore
+├── .gitignore
+├── .github/workflows/ci-cd.yml   # CI/CD workflow: tests, image build, deployment
+└── README.md
+```
