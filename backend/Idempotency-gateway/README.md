@@ -99,7 +99,7 @@ git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.g
 cd AmaliTech-DEG-Project-based-challenges\backend\Idempotency-gateway
 py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m uvicorn main:app --reload
+.venv\Scripts\python main.py
 ```
 
 ### Linux / macOS
@@ -109,18 +109,24 @@ git clone https://github.com/eric2003tu/AmaliTech-DEG-Project-based-challenges.g
 cd AmaliTech-DEG-Project-based-challenges/backend/Idempotency-gateway
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m uvicorn main:app --reload
+.venv/bin/python main.py
+```
+
+`python main.py` starts Uvicorn on port 8000 with auto-reload. Shorter still: activate the virtual environment once per terminal (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` on Linux / macOS), then start the server with:
+
+```
+python main.py
 ```
 
 When the server is up, the console shows where the documentation is:
 
 ```
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
 INFO:     Server documentation (Swagger UI) is running on http://127.0.0.1:8000/docs
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
 ```
 
-Open **http://127.0.0.1:8000/docs** to try the API from the browser. To use another port, add `--port 8080` to the last command.
+Open **http://127.0.0.1:8000/docs** to try the API from the browser. To use another port, set `UVICORN_PORT` first (`$env:UVICORN_PORT = "8080"` in PowerShell, `export UVICORN_PORT=8080` on Linux / macOS), or start Uvicorn directly: `python -m uvicorn main:app --reload --port 8080`.
 
 ### Configuration
 
