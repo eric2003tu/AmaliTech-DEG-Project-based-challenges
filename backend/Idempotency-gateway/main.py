@@ -1,3 +1,31 @@
+r"""
+Idempotency Gateway: the "Pay-Once" Protocol.
+
+Run these commands from the backend/Idempotency-gateway folder.
+Python 3.10 or 3.11 is required (psycopg2-binary 2.9.6 has no builds for newer versions).
+
+1. Install the libraries (once)
+
+   Windows (PowerShell):
+       py -3.11 -m venv .venv
+       .venv\Scripts\python -m pip install -r requirements.txt
+
+   Linux / macOS:
+       python3.11 -m venv .venv
+       .venv/bin/python -m pip install -r requirements.txt
+
+2. Run the server
+
+   Windows (PowerShell):
+       .venv\Scripts\python -m uvicorn main:app --reload
+
+   Linux / macOS:
+       .venv/bin/python -m uvicorn main:app --reload
+
+Swagger UI (API documentation): http://127.0.0.1:8000/docs
+Use PostgreSQL instead of SQLite: set DATABASE_URL in the terminal before step 2.
+"""
+
 import os
 import time
 import json
