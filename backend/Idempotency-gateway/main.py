@@ -17,10 +17,15 @@ Python 3.10 or 3.11 is required (psycopg2-binary 2.9.6 has no builds for newer v
 2. Run the server
 
    Windows (PowerShell):
-       .venv\Scripts\python -m uvicorn main:app --reload
+       .venv\Scripts\python main.py
 
    Linux / macOS:
-       .venv/bin/python -m uvicorn main:app --reload
+       .venv/bin/python main.py
+
+   Shortest: activate the virtual environment once per terminal
+   (Windows: .venv\Scripts\activate   Linux / macOS: source .venv/bin/activate),
+   then just run:
+       python main.py
 
 Swagger UI (API documentation): http://127.0.0.1:8000/docs
 Use PostgreSQL instead of SQLite: set DATABASE_URL in the terminal before step 2.
@@ -244,6 +249,21 @@ async def process_payment(
        return JSONResponse(status_code=existing.response_status or 200, content=existing.response_body or {}, headers=headers)
    finally:
        session.close()
+
+
+if __name__ == "__main__":
+    # Start the server with:  python main.py
+    import uvicorn
+
+    # Run from this file's folder, wherever the command is typed: the SQLite
+    # file (dev.db) is created here and auto-reload watches this folder.
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    uvicorn.run(
+        "main:app",
+        host=os.getenv("UVICORN_HOST", "127.0.0.1"),
+        port=int(os.getenv("UVICORN_PORT", "8000")),
+        reload=True,
+    )
 
 
 
