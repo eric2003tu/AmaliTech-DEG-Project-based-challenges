@@ -3,6 +3,8 @@ import time
 import json
 import hashlib
 import asyncio
+import logging
+import sys
 from uuid import uuid4
 from datetime import datetime, timezone, timedelta
 
@@ -80,11 +82,30 @@ class PaymentResponse(BaseModel):
 
 
 
+def _swagger_url() -> str:
+    """URL of the Swagger UI, from uvicorn's --host/--port (default 127.0.0.1:8000)."""
+    options = {"--host": os.getenv("UVICORN_HOST", "127.0.0.1"),
+               "--port": os.getenv("UVICORN_PORT", "8000")}
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        name, _, value = arg.partition("=")
+        if name in options:
+            if not value and i + 1 < len(args):
+                value = args[i + 1]
+            options[name] = value or options[name]
+    host = options["--host"]
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"  # listening on every interface: reachable locally here
+    return f"http://{host}:{options['--port']}{app.docs_url}"
+
+
 @app.on_event("startup")
 async def on_startup():
     Base.metadata.create_all(bind=engine)
     # start background cleanup task
     asyncio.create_task(_cleanup_expired_task())
+    logging.getLogger("uvicorn.error").info(
+        "Server documentation (Swagger UI) is running on %s", _swagger_url())
 
 
 IDEMPOTENCY_TTL_DAYS = int(os.getenv("IDEMPOTENCY_TTL_DAYS", "30"))
